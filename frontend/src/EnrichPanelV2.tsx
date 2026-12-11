@@ -34,6 +34,7 @@ type ProviderState = {
   can_enrich: boolean;
   reason: string | null;
   supplier_part_sku: string | null;
+  offers: { id: number; sku: string }[];
 };
 
 type ProviderStateResponse = {
@@ -93,6 +94,10 @@ type DiffPayload = {
 };
 
 type EnrichResult = {
+  supplier_part_id?: number;
+  supplier_part_sku?: string;
+  preview_token?: string;
+  sourcing_only?: boolean;
   provider_slug: string;
   provider_name: string;
   part_id: number;
@@ -203,7 +208,7 @@ const STATUS_COLOR: Record<ItemStatus, string> = {
 
 const STATUS_LABEL: Record<ItemStatus, string> = {
   update: 'Will update',
-  skip: 'Already set',
+  skip: 'Skipped',
   error: 'Error',
 };
 
@@ -967,7 +972,7 @@ function StructuredPreview({ result }: { result: EnrichResult }) {
         )}
         {skipCount > 0 && (
           <Badge variant="light" color="gray" size="lg">
-            {skipCount} already set
+            {skipCount} skipped
           </Badge>
         )}
         {errorCount > 0 && (
@@ -1032,7 +1037,7 @@ function BulkStructuredPreview({
           <Badge variant="light" color="green" size="lg">{updateCount} to update</Badge>
         )}
         {skipCount > 0 && (
-          <Badge variant="light" color="gray" size="lg">{skipCount} already set</Badge>
+          <Badge variant="light" color="gray" size="lg">{skipCount} skipped</Badge>
         )}
         {errorCount > 0 && (
           <Badge variant="light" color="red" size="lg">
@@ -1115,12 +1120,12 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
     void run();
   }, [context.api, fetchUrl]);
 
-  const previewProvider = async (provider: ProviderState) => {
+  const previewProvider = async (provider: ProviderState, offerId: number) => {
     setPreviewLoading(true);
     setPreviewResult(null);
     try {
       const response = await context.api.get<EnrichResult>(
-        pluginApi(pluginSlug, `part/${partId}/preview/${provider.slug}/`)
+        pluginApi(pluginSlug, `part/${partId}/preview/${provider.slug}/?supplier_part_id=${offerId}`)
       );
       setPreviewResult(response.data);
       setSelectedKeys(getSelectableResultKeys(response.data));
@@ -1155,7 +1160,7 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
       const expandedKeys = expandSelectedKeysForApply(previewResult, selectedKeys);
       const response = await context.api.post<EnrichResult>(
         pluginApi(pluginSlug, `part/${partId}/apply/${previewResult.provider_slug}/`),
-        { selected_keys: expandedKeys }
+        { selected_keys: expandedKeys, supplier_part_id: previewResult.supplier_part_id, preview_token: previewResult.preview_token }
       );
       setPreviewResult(response.data);
       setSelectedKeys(new Set());
@@ -1205,18 +1210,16 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
                       {provider.can_enrich ? 'Ready' : 'Unavailable'}
                     </Badge>
                   </Group>
-                  <Text size="sm" c="dimmed">
-                    {provider.supplier_part_sku
-                      ? `Linked supplier SKU: ${provider.supplier_part_sku}`
-                      : provider.reason ?? 'No linked supplier part'}
-                  </Text>
+                  {provider.reason && <Text size="sm" c="dimmed">{provider.reason}</Text>}
                 </Stack>
-                <Button
-                  disabled={!provider.can_enrich}
-                  onClick={() => { void previewProvider(provider); }}
-                >
-                  Preview changes
-                </Button>
+                <Group>
+                  {provider.offers.map((offer) => (
+                    <Button key={offer.id} disabled={!provider.can_enrich}
+                      onClick={() => { void previewProvider(provider, offer.id); }}>
+                      Preview {offer.sku}
+                    </Button>
+                  ))}
+                </Group>
               </Group>
             </Card>
           ))}
@@ -1226,7 +1229,7 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
       <Modal
         opened={previewLoading || previewResult !== null}
         onClose={() => { if (!previewLoading && !applyLoading) setPreviewResult(null); }}
-        title={previewResult ? `${previewResult.provider_name} preview` : 'Loading preview'}
+        title={previewResult ? `${previewResult.provider_name} ${previewResult.supplier_part_sku ?? ""} preview` : 'Loading preview'}
         size="92vw"
       >
         {previewLoading && (
@@ -1234,6 +1237,9 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
         )}
         {previewResult && !previewLoading && (
           <Stack gap="md">
+            {previewResult.sourcing_only && (
+              <Text size="sm">Sourcing-only enrichment keeps catalogue fields unchanged.</Text>
+            )}
             <BulkStructuredPreview
               result={previewResult}
               selectedKeys={selectedKeys}
@@ -1246,7 +1252,7 @@ function EnrichPanel({ context }: { context: InvenTreePluginContext }) {
               <Button
                 onClick={() => { void applyProvider(); }}
                 loading={applyLoading}
-                disabled={selectedKeys.size === 0}
+                disabled={!previewResult.preview_token || selectedKeys.size === 0}
               >
                 Apply selected ({selectedKeys.size})
               </Button>
@@ -1488,6 +1494,8 @@ function CategoryEnrichPanel({ context }: { context: InvenTreePluginContext }) {
         return {
           part_id: result.part_id,
           provider_slug: result.provider_slug,
+          supplier_part_id: result.supplier_part_id,
+          preview_token: result.preview_token,
           selected_keys: keys ? expandSelectedKeysForApply(result, keys) : [],
         };
       })
@@ -1807,7 +1815,7 @@ function CategoryEnrichPanel({ context }: { context: InvenTreePluginContext }) {
                           <Text size="xs" c="dimmed">({partInfo.IPN})</Text>
                         )}
                         <Text size="xs" c="dimmed">#{result.part_id}</Text>
-                        <Badge size="sm" variant="dot">{result.provider_name}</Badge>
+                        <Badge size="sm" variant="dot">{result.provider_name} {result.supplier_part_sku}</Badge>
                         {partInfo?.description && (
                           <Tooltip label={partInfo.description} openDelay={400} maw={400}>
                             <Text size="xs" c="dimmed" truncate="end" maw={260} fs="italic">

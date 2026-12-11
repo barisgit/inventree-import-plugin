@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from contextlib import nullcontext
 from typing import Any, cast
@@ -87,15 +89,18 @@ def _has_datasheet_attachment(part: Any, provider_slug: str) -> bool:
     ).exists()
 
 
-def _get_existing_datasheet_link(part: Any, provider_slug: str) -> str | None:
+def _get_existing_datasheet_link(
+    part: Any, provider_slug: str, *, lock: bool = False
+) -> str | None:
     """Return the link URL of an existing datasheet attachment for *provider_slug*, or None."""
     from common.models import Attachment
 
-    att = Attachment.objects.filter(
+    query = Attachment.objects.filter(
         model_type="part",
         model_id=part.pk,
         comment=_datasheet_comment(provider_slug),
-    ).first()
+    )
+    att = (query.select_for_update() if lock else query).first()
     return getattr(att, "link", None) if att else None
 
 
@@ -140,6 +145,7 @@ def get_provider_state(plugin: Any, part_id: int) -> dict[str, Any]:
         definition = adapter.definition
         enabled = bool(plugin.get_setting(definition.enabled_setting_key, True))
         configured = plugin._provider_is_configured(definition.slug)
+        offers: list[Any] = []
         supplier_part = None
         reason = None
 
@@ -150,12 +156,10 @@ def get_provider_state(plugin: Any, part_id: int) -> dict[str, Any]:
         else:
             try:
                 supplier_company = plugin.get_supplier_company_for(definition.slug)
-                supplier_part = (
-                    SupplierPart.objects.filter(part=part, supplier=supplier_company)
-                    .select_related("part")
-                    .first()
-                )
-                if supplier_part is None:
+                offers = list(SupplierPart.objects.filter(part=part, supplier=supplier_company))
+                if len(offers) == 1:
+                    supplier_part = offers[0]
+                if not offers:
                     reason = "No linked supplier part for this provider"
             except Exception as exc:
                 reason = str(exc)
@@ -166,6 +170,7 @@ def get_provider_state(plugin: Any, part_id: int) -> dict[str, Any]:
                 "name": definition.name,
                 "enabled": enabled,
                 "configured": configured,
+                "offers": [{"id": offer.pk, "sku": offer.SKU} for offer in offers],
                 "can_enrich": reason is None,
                 "reason": reason,
                 "supplier_part_sku": getattr(supplier_part, "SKU", None),
@@ -186,6 +191,7 @@ def _build_diff(
     parameter_template_model: Any,
     content_type_model: Any,
     provider_slug: str = "",
+    lock: bool = False,
 ) -> dict[str, Any] | None:
     """Build structured diff data for preview responses. Returns None for apply (non-dry-run)."""
     if not dry_run:
@@ -257,7 +263,7 @@ def _build_diff(
         }
 
     # Datasheet diff — update-on-change (external-link attachment)
-    existing_ds_link = _get_existing_datasheet_link(part, provider_slug)
+    existing_ds_link = _get_existing_datasheet_link(part, provider_slug, lock=lock)
     datasheet_diff: dict[str, Any] | None = None
     if fresh.datasheet_url and not existing_ds_link:
         datasheet_diff = {
@@ -332,14 +338,23 @@ def _build_diff(
         template = _find_by_normalized_name(parameter_template_model.objects, param.name)
         current_value = None
         exists = False
+        supplier_value = None
         if template is not None:
             parameter_kwargs = _parameter_filter_kwargs(part, template, content_type_model)
-            existing_param = parameter_model.objects.filter(**parameter_kwargs).first()
+            query = parameter_model.objects.filter(**parameter_kwargs)
+            existing_param = (query.select_for_update() if lock else query).first()
             if existing_param is not None:
                 current_value = getattr(existing_param, "data", None) or getattr(
                     existing_param, "value", None
                 )
                 exists = True
+            if content_type_model is not None and supplier_part is not None:
+                mirror_kwargs = _parameter_filter_kwargs(
+                    supplier_part, template, content_type_model
+                )
+                query = parameter_model.objects.filter(**mirror_kwargs)
+                mirror = (query.select_for_update() if lock else query).first()
+                supplier_value = getattr(mirror, "data", None)
         if exists and current_value != param.value:
             status = "updated"
         elif exists:
@@ -350,6 +365,7 @@ def _build_diff(
             {
                 "name": param.name,
                 "units": param.units,
+                "supplier_current": supplier_value,
                 "current": current_value,
                 "incoming": param.value,
                 "status": status,
@@ -400,6 +416,8 @@ def enrich_part_for_provider(
     *,
     dry_run: bool = False,
     selected_keys: set[str] | None = None,
+    supplier_part_id: int | None = None,
+    preview_token: str | None = None,
     user: Any = None,
 ) -> dict[str, Any]:
     """Enrich a single part from provider data.
@@ -456,24 +474,34 @@ def enrich_part_for_provider(
             plugin._provider_result(provider_slug, part_id, [], [], [str(exc)], diff=None),
         )
 
-    supplier_part = (
-        SupplierPart.objects.filter(part=part, supplier=supplier_company)
-        .select_related("part")
-        .first()
-    )
-    if supplier_part is None:
-        return cast(
-            dict[str, Any],
-            plugin._provider_result(
-                provider_slug,
-                part_id,
-                [],
-                [],
-                ["No supplier part found for this provider"],
-                diff=None,
-            ),
+    if supplier_part_id is not None and not dry_run and not preview_token:
+        return plugin._provider_result(
+            provider_slug,
+            part_id,
+            [],
+            [],
+            ["Preview the selected offer before applying."],
+            diff=None,
         )
+    offers = SupplierPart.objects.filter(part=part, supplier=supplier_company)
+    if supplier_part_id is not None:
+        try:
+            supplier_part_id = int(supplier_part_id)
+        except (ValueError, TypeError):
+            return plugin._provider_result(
+                provider_slug, part_id, [], [], ["Invalid supplier part ID"], diff=None
+            )
+        offers = offers.filter(pk=supplier_part_id)
+    matches = list(offers[:2])
+    if len(matches) != 1:
+        message = (
+            "Multiple linked offers. Select a supplier SKU on the part panel."
+            if matches
+            else "No supplier part found for this provider"
+        )
+        return plugin._provider_result(provider_slug, part_id, [], [], [message], diff=None)
 
+    supplier_part = matches[0]
     try:
         fresh = plugin.get_import_data(provider_slug, supplier_part.SKU)
     except Exception as exc:
@@ -498,29 +526,105 @@ def enrich_part_for_provider(
             ),
         )
 
-    existing_pb_map: dict[int, Any] = {
-        pb.quantity: pb for pb in SupplierPriceBreak.objects.filter(part=supplier_part)
-    }
+    with transaction.atomic() if not dry_run else nullcontext():
+        if preview_token is not None and not dry_run:
+            part = Part.objects.select_for_update().get(pk=part_id)
+            locked = (
+                SupplierPart.objects.select_for_update()
+                .filter(pk=supplier_part.pk, part=part, supplier=supplier_company)
+                .first()
+            )
+            if locked is None or locked.SKU != supplier_part.SKU:
+                return plugin._provider_result(
+                    provider_slug, part_id, [], [], ["Offer changed. Preview again."], diff=None
+                )
+            supplier_part = locked
 
-    # SupplierPart supplier-owned fields -- update when values change
-    regular_updates, available_quantity = supplier_part_update_values(supplier_part, fresh)
+        sourcing_only = plugin.get_setting("ENRICH_SOURCING_ONLY", False)
+        guarded_apply = preview_token is not None and not dry_run
+        prices = SupplierPriceBreak.objects.filter(part=supplier_part)
+        if guarded_apply:
+            prices = prices.select_for_update()
+        existing_pb_map = {pb.quantity: pb for pb in prices}
 
-    for field in regular_updates:
-        key = f"supplier_part:{field}"
-        if dry_run or _key_allowed(key, selected_keys):
-            updated.append(key)
-        else:
-            skipped.append(key)
+        # SupplierPart supplier-owned fields -- update when values change
+        regular_updates, available_quantity = supplier_part_update_values(supplier_part, fresh)
 
-    if available_quantity is not None:
-        key = "supplier_part:available"
-        if dry_run or _key_allowed(key, selected_keys):
-            updated.append(key)
-        else:
-            skipped.append(key)
+        diff = _build_diff(
+            dry_run=dry_run or preview_token is not None,
+            part=part,
+            fresh=fresh,
+            supplier_part=supplier_part,
+            existing_price_breaks={
+                qty: (_to_numeric(pb.price), pb.price_currency)
+                for qty, pb in existing_pb_map.items()
+            },
+            parameter_model=parameter_model,
+            parameter_template_model=parameter_template_model,
+            content_type_model=content_type_model,
+            provider_slug=provider_slug,
+            lock=guarded_apply,
+        )
 
-    _tx = transaction.atomic() if not dry_run else nullcontext()
-    with _tx:
+        if diff is not None:
+            snapshot = [
+                part_id,
+                provider_slug,
+                supplier_part.pk,
+                supplier_part.SKU,
+                sourcing_only,
+                diff,
+            ]
+            token = hashlib.sha256(
+                json.dumps(snapshot, sort_keys=True, default=str).encode()
+            ).hexdigest()
+            if preview_token is not None and token != preview_token:
+                return plugin._provider_result(
+                    provider_slug,
+                    part_id,
+                    [],
+                    [],
+                    ["Data or ownership changed. Preview again."],
+                    diff=None,
+                )
+
+        if sourcing_only and not dry_run:
+            allowed = {f"supplier_part:{field}" for field in supplier_part_defaults(fresh)}
+            allowed.update(f"price_break:{row.quantity}" for row in fresh.price_breaks)
+            selected_keys = allowed if selected_keys is None else selected_keys & allowed
+
+        if guarded_apply:
+            from django.core.exceptions import ValidationError
+            from django.core.validators import URLValidator
+
+            links = {
+                "supplier_part:link": fresh.link,
+                "part:link": fresh.link,
+                "datasheet_link": fresh.datasheet_url,
+                "image": fresh.image_url,
+            }
+            for key, url in links.items():
+                if url and _key_allowed(key, selected_keys):
+                    try:
+                        URLValidator()(url)
+                    except ValidationError:
+                        return plugin._provider_result(
+                            provider_slug, part_id, [], [], [f"{key}: Invalid URL"], diff=None
+                        )
+
+        for field in regular_updates:
+            key = f"supplier_part:{field}"
+            if dry_run or _key_allowed(key, selected_keys):
+                updated.append(key)
+            else:
+                skipped.append(key)
+
+        if available_quantity is not None:
+            key = "supplier_part:available"
+            if dry_run or _key_allowed(key, selected_keys):
+                updated.append(key)
+            else:
+                skipped.append(key)
         if not dry_run:
             allowed_updates = {
                 f: v
@@ -781,25 +885,30 @@ def enrich_part_for_provider(
             except Exception as exc:
                 errors.append(f"parameter:{param.name}: {exc}")
 
-        diff = _build_diff(
-            dry_run=dry_run,
-            part=part,
-            fresh=fresh,
-            supplier_part=supplier_part,
-            existing_price_breaks={
-                qty: (_to_numeric(pb.price), pb.price_currency)
-                for qty, pb in existing_pb_map.items()
-            },
-            parameter_model=parameter_model,
-            parameter_template_model=parameter_template_model,
-            content_type_model=content_type_model,
-            provider_slug=provider_slug,
-        )
+        if sourcing_only and dry_run and diff is not None:
+            protected = [k for k in updated if not k.startswith(("supplier_part:", "price_break:"))]
+            for group in ("image", "datasheet", "parameters", "part_fields", "manufacturer_part"):
+                rows = diff[group]
+                for row in rows if isinstance(rows, list) else [rows]:
+                    if row:
+                        row["status"] = "skipped"
+            skipped.extend(protected)
+            updated = [k for k in updated if k not in protected]
 
-        return cast(
-            dict[str, Any],
-            plugin._provider_result(provider_slug, part_id, updated, skipped, errors, diff=diff),
+        result = plugin._provider_result(
+            provider_slug, part_id, updated, skipped, errors, diff=diff if dry_run else None
         )
+        result.update(
+            supplier_part_id=supplier_part.pk,
+            supplier_part_sku=supplier_part.SKU,
+            sourcing_only=sourcing_only,
+        )
+        if dry_run:
+            result["preview_token"] = token
+        elif preview_token is not None and errors:
+            transaction.set_rollback(True)
+            result["updated"] = []
+        return result
 
 
 def bulk_enrich(
@@ -822,6 +931,8 @@ def bulk_enrich(
                     op["part_id"],
                     dry_run=dry_run,
                     selected_keys=op.get("selected_keys"),
+                    supplier_part_id=op.get("supplier_part_id"),
+                    preview_token=op.get("preview_token"),
                     user=user,
                 )
             )
@@ -934,6 +1045,8 @@ def parse_bulk_operations(plugin: Any, request: Any) -> list[dict[str, Any]]:
                 "part_id": part_id,
                 "provider_slug": provider_slug,
                 "selected_keys": selected_keys,
+                "supplier_part_id": raw_op.get("supplier_part_id"),
+                "preview_token": raw_op.get("preview_token"),
             }
         )
 

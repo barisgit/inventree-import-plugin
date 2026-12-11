@@ -52,6 +52,17 @@ class _Query:
     def __init__(self, items: Sequence[object]):
         self._items = list(items)
 
+    def filter(self, **fields):
+        return _Query(
+            [item for item in self._items if all(getattr(item, k) == v for k, v in fields.items())]
+        )
+
+    def select_for_update(self):
+        return self
+
+    def __getitem__(self, index):
+        return self._items[index]
+
     def first(self):
         return self._items[0] if self._items else None
 
@@ -125,6 +136,9 @@ class _PartManager:
         self.part = part
         self._does_not_exist = does_not_exist
 
+    def select_for_update(self):
+        return self
+
     def get(self, pk: int):
         if self.part is None:
             raise self._does_not_exist(pk)
@@ -132,6 +146,9 @@ class _PartManager:
 
 
 class _SupplierPartManager:
+    def select_for_update(self):
+        return self
+
     def __init__(self, supplier_part: object | None):
         self.supplier_part = supplier_part
 
@@ -611,7 +628,7 @@ class TestBulkEnrich:
         calls: list[tuple[int, str, set[str] | None]] = []
 
         def _fake_enrich(
-            _plugin, provider_slug, part_id, *, dry_run, selected_keys=None, user=None
+            _plugin, provider_slug, part_id, *, dry_run, selected_keys=None, user=None, **kwargs
         ):
             calls.append((part_id, provider_slug, selected_keys))
             return {"updated": [], "skipped": [], "errors": []}
@@ -1764,3 +1781,69 @@ class TestDatasheetSupplierScoping:
     def test_datasheet_comment_function(self):
         assert enrich_module._datasheet_comment("lcsc") == "Datasheet (supplier:lcsc)"
         assert enrich_module._datasheet_comment("mouser") == "Datasheet (supplier:mouser)"
+
+
+def test_ambiguous_offers_require_explicit_selection(monkeypatch, runtime):
+    harness = _install_backend(monkeypatch, runtime)
+    second = _make_supplier_part()
+    second.pk, second.SKU = 85, "REEL"
+    offers = _Query([harness.supplier_part, second])
+    monkeypatch.setattr(runtime.company_models.SupplierPart.objects, "filter", lambda **kw: offers)
+    plugin = _ServicePlugin(_make_fresh())
+    fetch = MagicMock(wraps=plugin.get_import_data)
+    monkeypatch.setattr(plugin, "get_import_data", fetch)
+
+    def preview(**kwargs):
+        return enrich_module.enrich_part_for_provider(
+            plugin, "test-provider", harness.part.pk, dry_run=True, **kwargs
+        )
+
+    assert preview()["errors"]
+    assert preview(supplier_part_id=99)["errors"]
+    fetch.assert_not_called()
+    assert preview(supplier_part_id=85)["supplier_part_sku"] == "REEL"
+    fetch.assert_called_once_with("test-provider", "REEL")
+
+
+def test_sourcing_only_preserves_technical_data(monkeypatch, runtime):
+    harness = _install_backend(monkeypatch, runtime)
+    plugin = _ServicePlugin(_make_fresh())
+    monkeypatch.setattr(plugin, "get_setting", lambda key, default: True)
+
+    def enrich(**kwargs):
+        return enrich_module.enrich_part_for_provider(
+            plugin, "test-provider", harness.part.pk, **kwargs
+        )
+
+    preview = enrich(dry_run=True)
+    assert "part:description" in preview["skipped"]
+    assert preview["diff"]["part_fields"][0]["status"] == "skipped"
+    result = enrich(
+        selected_keys={
+            "part:description",
+            "datasheet_link",
+            "parameter:Voltage",
+            "supplier_part:available",
+        }
+    )
+    assert result["updated"] == ["supplier_part:available"]
+    harness.part.save.assert_not_called()
+    harness.download_service.assert_not_called()
+    assert not harness.attachment_manager.attachments
+
+
+def test_stale_preview_rejects_all_writes(monkeypatch, runtime):
+    harness = _install_backend(monkeypatch, runtime)
+    plugin = _ServicePlugin(_make_fresh())
+
+    def enrich(**kwargs):
+        return enrich_module.enrich_part_for_provider(
+            plugin, "test-provider", harness.part.pk, **kwargs
+        )
+
+    preview = enrich(dry_run=True)
+    harness.part.description = "Edited after preview"
+    result = enrich(preview_token=preview["preview_token"])
+    assert result["errors"] and not result["updated"]
+    harness.part.save.assert_not_called()
+    harness.supplier_part.save.assert_not_called()
