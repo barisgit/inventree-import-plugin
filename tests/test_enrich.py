@@ -257,8 +257,12 @@ class _ContentTypeModel:
 
 
 class _CompanyRecord:
-    def __init__(self, name: str, is_manufacturer: bool = True):
+    def __init__(
+        self, name: str, is_manufacturer: bool = True, is_supplier: bool = True, is_customer: bool = False
+    ):
         self.name = name
+        self.is_supplier = is_supplier
+        self.is_customer = is_customer
         self.is_manufacturer = is_manufacturer
         self.save = MagicMock()
 
@@ -283,10 +287,7 @@ class _CompanyManager:
         return company, True
 
     def create(self, **kwargs):
-        company = _CompanyRecord(
-            name=kwargs["name"],
-            is_manufacturer=kwargs.get("is_manufacturer", True),
-        )
+        company = _CompanyRecord(**kwargs)
         self.companies.append(company)
         return company
 
@@ -951,6 +952,9 @@ class TestBaseManufacturerEnrich:
         mfr_part = harness.manufacturer_part_manager.records[0]
         assert mfr_part.MPN == "LM358"
         assert mfr_part.manufacturer.name == "TI"
+        assert mfr_part.manufacturer.is_manufacturer
+        assert not mfr_part.manufacturer.is_supplier
+        assert not mfr_part.manufacturer.is_customer
 
     def test_manufacturer_skipped_when_already_linked(self, monkeypatch, runtime):
         supplier_part = _make_supplier_part()
@@ -1005,6 +1009,9 @@ class TestServiceManufacturerEnrich:
         mfr_part = harness.manufacturer_part_manager.records[0]
         assert mfr_part.MPN == "LM358"
         assert mfr_part.manufacturer.name == "TI"
+        assert mfr_part.manufacturer.is_manufacturer
+        assert not mfr_part.manufacturer.is_supplier
+        assert not mfr_part.manufacturer.is_customer
 
     def test_manufacturer_skipped_when_already_linked(self, monkeypatch, runtime):
         supplier_part = _make_supplier_part()

@@ -12,6 +12,7 @@ from inventree_import_plugin.base import (
     _get_parameter_model_dependencies,
     _parameter_filter_kwargs,
     _resolve_by_normalized_name,
+    _resolve_manufacturer,
     _save_param_with_user,
     supplier_part_defaults,
     supplier_part_update_values,
@@ -550,13 +551,9 @@ def enrich_part_for_provider(
         ):
             if _manufacturer_link_allowed(selected_keys):
                 try:
-                    from company.models import Company, ManufacturerPart
+                    from company.models import ManufacturerPart
 
-                    manufacturer, _ = _resolve_by_normalized_name(
-                        Company.objects,
-                        fresh.manufacturer_name,
-                        defaults={"is_manufacturer": True},
-                    )
+                    manufacturer = _resolve_manufacturer(fresh.manufacturer_name)
                     mfr_part, _ = ManufacturerPart.objects.get_or_create(
                         part=part,
                         manufacturer=manufacturer,
