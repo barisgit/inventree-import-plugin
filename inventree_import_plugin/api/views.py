@@ -37,6 +37,7 @@ def build_urlpatterns(plugin: Any) -> list[Any]:
                     provider_slug,
                     part_id,
                     dry_run=True,
+                    supplier_part_id=request.query_params.get("supplier_part_id"),
                     user=getattr(request, "user", None),
                 )
             )
@@ -53,6 +54,8 @@ def build_urlpatterns(plugin: Any) -> list[Any]:
                     part_id,
                     dry_run=False,
                     selected_keys=selected_keys,
+                    supplier_part_id=request.data.get("supplier_part_id"),
+                    preview_token=request.data.get("preview_token"),
                     user=getattr(request, "user", None),
                 )
             )
@@ -69,6 +72,7 @@ def build_urlpatterns(plugin: Any) -> list[Any]:
                     part_ids,
                     provider_slugs,
                     dry_run=True,
+                    supplier_part_id=request.query_params.get("supplier_part_id"),
                     user=getattr(request, "user", None),
                 )
             )

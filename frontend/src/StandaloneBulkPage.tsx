@@ -15,6 +15,9 @@ type BulkMountContext = {
 };
 
 type BulkResult = {
+  supplier_part_id?: number;
+  supplier_part_sku?: string;
+  preview_token?: string;
   provider_slug: string;
   provider_name: string;
   part_id: number;
@@ -181,9 +184,14 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<BulkResponse | null>(null);
 
+  const operations = response?.results.filter(row => row.preview_token && !row.errors.length).map(row => ({
+    part_id: row.part_id, provider_slug: row.provider_slug, supplier_part_id: row.supplier_part_id, preview_token: row.preview_token,
+  })) ?? [];
+
   const parsedPartIds = useMemo(() => parsePartIds(rawPartIds), [rawPartIds]);
 
   const toggleProvider = (providerSlug: string) => {
+    setResponse(null);
     setSelectedProviders((current) => (
       current.includes(providerSlug)
         ? current.filter((value) => value !== providerSlug)
@@ -192,6 +200,7 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
   };
 
   const runBulk = async (url: string) => {
+    setResponse(null);
     setLoading(true);
     setError(null);
 
@@ -203,7 +212,7 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
           'X-CSRFToken': mountContext.csrfToken,
         },
         credentials: 'include',
-        body: JSON.stringify({
+        body: JSON.stringify(url === mountContext.applyUrl ? { operations } : {
           part_ids: parsedPartIds,
           provider_slugs: selectedProviders,
         }),
@@ -239,8 +248,9 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
             <h2 style={styles.sectionTitle}>Part IDs</h2>
             <textarea
               style={styles.textarea}
+              disabled={loading}
               value={rawPartIds}
-              onChange={(event) => setRawPartIds(event.target.value)}
+              onChange={(event) => { setResponse(null); setRawPartIds(event.target.value); }}
               placeholder="Paste part IDs separated by commas, spaces, or new lines"
             />
             <p style={styles.muted}>
@@ -253,6 +263,7 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
                 <label key={provider.slug} style={styles.providerRow}>
                   <input
                     type="checkbox"
+                    disabled={loading}
                     checked={selectedProviders.includes(provider.slug)}
                     onChange={() => toggleProvider(provider.slug)}
                   />
@@ -273,7 +284,7 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
               </button>
               <button
                 style={{ ...styles.button, ...styles.buttonPrimary }}
-                disabled={loading || parsedPartIds.length === 0 || selectedProviders.length === 0}
+                disabled={loading || operations.length === 0}
                 onClick={() => {
                   void runBulk(mountContext.applyUrl);
                 }}
@@ -314,7 +325,7 @@ function BulkPage({ mountContext }: { mountContext: BulkMountContext }) {
                   <article key={`${result.part_id}-${result.provider_slug}`} style={styles.resultCard}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
                       <strong>Part #{result.part_id}</strong>
-                      <span style={styles.muted}>{result.provider_name}</span>
+                      <span style={styles.muted}>{result.provider_name} {result.supplier_part_sku}</span>
                     </div>
 
                     {result.updated.length > 0 && (

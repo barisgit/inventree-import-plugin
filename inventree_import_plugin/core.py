@@ -16,7 +16,7 @@ from inventree_import_plugin.providers.base import ProviderAdapter
 from inventree_import_plugin.services import parse_bulk_payload
 
 # Bump this version when deploying an updated enrich panel bundle.
-ENRICH_PANEL_ASSET = "enrich-panel-v16.js"
+ENRICH_PANEL_ASSET = "enrich-panel-v17.js"
 
 
 class InvenTreeImportPlugin(BaseImportPlugin):
@@ -31,6 +31,12 @@ class InvenTreeImportPlugin(BaseImportPlugin):
     ADMIN_SOURCE = "Settings.js:renderPluginSettings"
 
     SETTINGS: dict[str, Any] = {
+        "ENRICH_SOURCING_ONLY": {
+            "name": "Sourcing-only enrichment",
+            "description": "Only update the selected supplier offer and its price breaks during enrichment.",
+            "validator": bool,
+            "default": False,
+        },
         "LCSC_ENABLED": {
             "name": "Enable LCSC",
             "description": "Expose LCSC search and enrich features",
