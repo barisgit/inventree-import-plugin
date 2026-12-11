@@ -67,6 +67,17 @@ def _resolve_by_normalized_name(
     return record, True
 
 
+def _resolve_manufacturer(name: str) -> Any:
+    from company.models import Company
+
+    manufacturer, _ = _resolve_by_normalized_name(
+        Company.objects,
+        name,
+        defaults={"is_manufacturer": True, "is_supplier": False, "is_customer": False},
+    )
+    return manufacturer
+
+
 def _find_by_normalized_name(model_manager: Any, raw_name: str) -> Any | None:
     """Look up a DB record by normalized name without creating one.
 
@@ -327,13 +338,9 @@ class BaseImportPlugin(_UserInterfaceMixin, _UrlsMixin, _SupplierMixin, _InvenTr
     def import_manufacturer_part(self, data: PartData, *, part: Any) -> Any:
         if not data.manufacturer_name:
             return None
-        from company.models import Company, ManufacturerPart
+        from company.models import ManufacturerPart
 
-        manufacturer, _ = _resolve_by_normalized_name(
-            Company.objects,
-            data.manufacturer_name,
-            defaults={"is_manufacturer": True},
-        )
+        manufacturer = _resolve_manufacturer(data.manufacturer_name)
         mfr_part, _ = ManufacturerPart.objects.get_or_create(
             part=part,
             manufacturer=manufacturer,
