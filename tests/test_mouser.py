@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests as _requests
 
-from inventree_import_plugin.base import SearchResult
+from inventree_import_plugin.base import SearchResult, supplier_part_update_values
 from inventree_import_plugin.models import PartData, PartParameter, PriceBreak
 from inventree_import_plugin.suppliers.mouser import (
     _map_part_data,
@@ -66,14 +66,29 @@ class TestParseStock:
     def test_string_with_commas(self) -> None:
         assert _parse_stock("12,345 In Stock") == 12345
 
-    def test_non_numeric_string_returns_zero(self) -> None:
-        assert _parse_stock("Non-Stock") == 0
+    @pytest.mark.parametrize(
+        "raw", [None, "", "Non-Stock", "4 Weeks", "1,2", "1.5", -1, True, False]
+    )
+    def test_unknown_quantity(self, raw: object) -> None:
+        assert _parse_stock(raw) is None
 
-    def test_none_returns_zero(self) -> None:
-        assert _parse_stock(None) == 0
-
-    def test_empty_string_returns_zero(self) -> None:
-        assert _parse_stock("") == 0
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"AvailabilityInStock": 0, "Availability": "50 In Stock"}, 0),
+            ({"AvailabilityInStock": "0"}, 0),
+            ({"AvailabilityInStock": None, "Availability": "12 In Stock"}, 12),
+            ({"AvailabilityInStock": "", "Availability": "0 In Stock"}, 0),
+            ({"Availability": "4 Weeks"}, None),
+            ({}, None),
+        ],
+    )
+    def test_update_existing_quantity(
+        self, fields: dict[str, object], expected: int | None
+    ) -> None:
+        part = _map_part_data(fields)
+        _, quantity = supplier_part_update_values(MagicMock(available=25), part)
+        assert quantity == expected
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +180,7 @@ class TestMapPartData:
         assert part.sku == ""
         assert part.name == ""
         assert part.manufacturer_name == ""
-        assert part.extra_data["stock"] == 0
+        assert "stock" not in part.extra_data
         assert part.price_breaks == []
         assert part.parameters == []
 

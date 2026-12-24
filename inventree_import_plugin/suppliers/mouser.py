@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import requests
@@ -23,16 +24,22 @@ _REQUEST_HEADERS = {
 _REQUEST_TIMEOUT = 30
 
 
-def _parse_stock(availability: Any) -> int:
-    """Parse a Mouser availability value to an integer stock count."""
+def _parse_stock(availability: Any) -> int | None:
+    """Return an explicit count, leaving unknown stock out of supplier updates."""
+    if isinstance(availability, bool):
+        return None
     if isinstance(availability, int):
-        return availability
-    if isinstance(availability, str):
-        try:
-            return int(availability.split()[0].replace(",", ""))
-        except (ValueError, IndexError):
-            return 0
-    return 0
+        return availability if availability >= 0 else None
+    if not isinstance(availability, str):
+        return None
+
+    # Free text can include a lead time or a minimum order quantity.
+    match = re.fullmatch(
+        r"([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\s+in\s+stock)?",
+        availability.strip(),
+        re.IGNORECASE,
+    )
+    return int(match[1].replace(",", "")) if match else None
 
 
 def _parse_price(price_str: str) -> float:
@@ -77,7 +84,11 @@ def _map_part_data(part: dict[str, Any]) -> PartData:
     # Excludes "Not Compliant" by requiring the string to begin with "rohs".
     rohs_compliant = rohs_lower.startswith("rohs") and "compliant" in rohs_lower
 
-    availability = part.get("AvailabilityInStock") or part.get("Availability", 0)
+    availability = part.get("AvailabilityInStock")
+    # Numeric zero takes precedence over the display text.
+    if availability is None or availability == "":
+        availability = part.get("Availability")
+    stock = _parse_stock(availability)
     manufacturer_part_number = part.get("ManufacturerPartNumber", "")
 
     return PartData(
@@ -94,7 +105,7 @@ def _map_part_data(part: dict[str, Any]) -> PartData:
         extra_data={
             "lifecycle_status": part.get("LifecycleStatus", ""),
             "rohs_compliant": rohs_compliant,
-            "stock": _parse_stock(availability),
+            **({"stock": stock} if stock is not None else {}),
             **({"packaging": "; ".join(packaging_values)} if packaging_values else {}),
         },
     )
