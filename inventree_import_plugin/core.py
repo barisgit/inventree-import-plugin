@@ -6,7 +6,7 @@ from inventree_import_plugin import PLUGIN_VERSION
 from inventree_import_plugin.api import build_urlpatterns
 from inventree_import_plugin.base import (
     BaseImportPlugin,
-    supplier_part_defaults,
+    supplier_part_creation_defaults,
     supplier_part_update_values,
 )
 from inventree_import_plugin.compat import SearchResult, Supplier
@@ -163,7 +163,7 @@ class InvenTreeImportPlugin(BaseImportPlugin):
         provider_slug = str(data.extra_data.get("provider_slug") or "")
         supplier_company = self.get_supplier_company_for(provider_slug)
 
-        defaults = supplier_part_defaults(data)
+        defaults = supplier_part_creation_defaults(data, SupplierPart)
         defaults["manufacturer_part"] = manufacturer_part
 
         supplier_part, created = SupplierPart.objects.get_or_create(

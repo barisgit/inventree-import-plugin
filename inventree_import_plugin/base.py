@@ -118,13 +118,28 @@ def supplier_part_defaults(data: PartData) -> dict[str, Any]:
         defaults["description"] = data.description
 
     stock = data.extra_data.get("stock")
-    if isinstance(stock, int) and stock >= 0:
+    if isinstance(stock, int) and not isinstance(stock, bool) and stock >= 0:
         defaults["available"] = stock
 
     packaging = data.extra_data.get("packaging")
     if packaging:
         defaults["packaging"] = packaging
 
+    return defaults
+
+
+def supplier_part_creation_defaults(data: PartData, model: Any) -> dict[str, Any]:
+    """Date explicit quantities on creation, including zero, in the same insert."""
+    defaults = supplier_part_defaults(data)
+    if "available" in defaults and hasattr(model, "availability_updated"):
+
+        def observed_at() -> Any:
+            from InvenTree.helpers import current_time
+
+            return current_time()
+
+        # Django evaluates callable defaults only when creating a new supplier part.
+        defaults["availability_updated"] = observed_at
     return defaults
 
 
@@ -350,7 +365,7 @@ class BaseImportPlugin(_UserInterfaceMixin, _UrlsMixin, _SupplierMixin, _InvenTr
     ) -> Any:
         from company.models import SupplierPart
 
-        defaults = supplier_part_defaults(data)
+        defaults = supplier_part_creation_defaults(data, SupplierPart)
         defaults["manufacturer_part"] = manufacturer_part
 
         supplier_part, created = SupplierPart.objects.get_or_create(
